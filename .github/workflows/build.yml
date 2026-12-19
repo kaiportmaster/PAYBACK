@@ -21,19 +21,27 @@ jobs:
           sudo apt-get install -y build-essential pkg-config cmake \
             libasound2-dev libudev-dev libegl1-mesa-dev libgles2-mesa-dev \
             libdrm-dev libgbm-dev libxkbcommon-dev libwayland-dev \
-            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libsdl2-dev
 
       - name: Instalar Rust
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Caché de compilación
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: build
+
       - name: Compilar
         working-directory: build
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
         run: |
           . "$HOME/.cargo/env"
           rustc --version
-          cargo build --release -p payback
+          cargo build --release -p payback --features sdl-present
 
       - name: Información del binario
         working-directory: build
@@ -48,16 +56,13 @@ jobs:
         run: |
           mkdir -p out/libs.aarch64
           cp target/release/payback out/payback.aarch64
-          ldd target/release/payback | awk '/=>/ {print $3}' | while read lib; do
-            [ -f "$lib" ] || continue
-            n=$(basename "$lib")
-            case "$n" in
-              libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|libgcc_s.so*|ld-linux*|libresolv.so*|libutil.so*) continue;;
-              libEGL*|libGLES*|libGL.so*|libGLX*|libgbm*|libdrm*|libglapi*|libOpenGL*) continue;;
-            esac
-            cp -L "$lib" out/libs.aarch64/
+          # Solo estas: SDL2, EGL y GLES son los de la consola (no se incluyen).
+          for n in libasound.so.2 libudev.so.1 libwayland-client.so.0 libffi.so.8; do
+            p=$(ldd target/release/payback | awk -v n="$n" '$1==n {print $3}')
+            [ -n "$p" ] && cp -L "$p" out/libs.aarch64/
           done
           echo "Bibliotecas incluidas:"; ls -la out/libs.aarch64
+          echo "Dependencias directas:"; readelf -d target/release/payback | grep NEEDED
 
       - name: Guardar resultado
         uses: actions/upload-artifact@v4
