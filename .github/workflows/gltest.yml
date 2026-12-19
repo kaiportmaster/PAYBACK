@@ -1,0 +1,127 @@
+name: Prueba SDL2 GLES
+
+on:
+  workflow_dispatch:
+
+jobs:
+  gltest:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - name: Instalar SDL2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libsdl2-dev libgles2-mesa-dev
+
+      - name: Compilar la prueba
+        run: |
+          mkdir -p out/gltest
+          cat > gltest.c <<'EOC'
+          #include <SDL.h>
+          #include <SDL_opengles2.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+
+          static GLuint mk(GLenum t, const char *s) {
+            GLuint h = glCreateShader(t);
+            glShaderSource(h, 1, &s, NULL);
+            glCompileShader(h);
+            GLint ok = 0; glGetShaderiv(h, GL_COMPILE_STATUS, &ok);
+            if (!ok) { char b[1024]; glGetShaderInfoLog(h, 1024, NULL, b); printf("shader error: %s\n", b); }
+            return h;
+          }
+
+          int main(void) {
+            setvbuf(stdout, NULL, _IONBF, 0);
+            if (SDL_Init(SDL_INIT_VIDEO) < 0) { printf("SDL_Init fallo: %s\n", SDL_GetError()); return 1; }
+            printf("driver de video SDL: %s\n", SDL_GetCurrentVideoDriver());
+            SDL_DisplayMode dm;
+            if (SDL_GetDesktopDisplayMode(0, &dm) < 0) { printf("sin modo de pantalla: %s\n", SDL_GetError()); return 1; }
+            printf("pantalla: %dx%d @%dHz\n", dm.w, dm.h, dm.refresh_rate);
+
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            SDL_Window *w = SDL_CreateWindow("gltest", 0, 0, dm.w, dm.h, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
+            if (!w) { printf("ventana fallo: %s\n", SDL_GetError()); return 1; }
+            SDL_GLContext c = SDL_GL_CreateContext(w);
+            if (!c) {
+              printf("GLES 3.0 fallo (%s), pruebo 2.0\n", SDL_GetError());
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+              c = SDL_GL_CreateContext(w);
+              if (!c) { printf("GLES 2.0 fallo: %s\n", SDL_GetError()); return 1; }
+            }
+            printf("GL_VENDOR:   %s\n", glGetString(GL_VENDOR));
+            printf("GL_RENDERER: %s\n", glGetString(GL_RENDERER));
+            printf("GL_VERSION:  %s\n", glGetString(GL_VERSION));
+            printf("GLSL:        %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
+            GLint tex = 0, ub = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &tex);
+            printf("max textura: %d\n", tex); (void)ub;
+            SDL_GL_SetSwapInterval(1);
+
+            const char *vs = "attribute vec2 p; varying vec2 uv; void main(){ uv=p*0.5+0.5; gl_Position=vec4(p,0.0,1.0);}";
+            const char *fs = "precision mediump float; varying vec2 uv; uniform float t;"
+              "void main(){ vec2 z=uv*3.0-1.5; float a=0.0; for(int i=0;i<24;i++){ z=vec2(z.x*z.x-z.y*z.y, 2.0*z.x*z.y)+vec2(-0.7+0.1*sin(t),0.27); a+=step(dot(z,z),4.0);} "
+              "gl_FragColor=vec4(a/24.0, uv.y*a/24.0, 0.5+0.5*sin(t), 1.0);}";
+            GLuint p = glCreateProgram();
+            glAttachShader(p, mk(GL_VERTEX_SHADER, vs));
+            glAttachShader(p, mk(GL_FRAGMENT_SHADER, fs));
+            glBindAttribLocation(p, 0, "p");
+            glLinkProgram(p);
+            glUseProgram(p);
+            GLint tl = glGetUniformLocation(p, "t");
+            static const GLfloat quad[] = {-1,-1, 1,-1, -1,1, 1,1};
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+
+            Uint32 t0 = SDL_GetTicks(), last = t0; int frames = 0;
+            while (SDL_GetTicks() - t0 < 15000) {
+              SDL_Event e; while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT || e.type == SDL_KEYDOWN || e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_JOYBUTTONDOWN) goto fin; }
+              float t = (SDL_GetTicks() - t0) / 1000.0f;
+              glViewport(0, 0, dm.w, dm.h);
+              glUniform1f(tl, t);
+              glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+              SDL_GL_SwapWindow(w);
+              frames++;
+              Uint32 n = SDL_GetTicks();
+              if (n - last >= 1000) { printf("fps: %d\n", frames); frames = 0; last = n; }
+            }
+          fin:
+            printf("fin correcto\n");
+            SDL_GL_DeleteContext(c); SDL_DestroyWindow(w); SDL_Quit();
+            return 0;
+          }
+          EOC
+          gcc -Wall -O2 -o out/gltest/gltest.aarch64 gltest.c $(sdl2-config --cflags --libs) -lGLESv2
+          cat > out/GLTest.sh <<'EOS'
+          #!/bin/bash
+          XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+          if [ -d "/opt/system/Tools/PortMaster/" ]; then
+            controlfolder="/opt/system/Tools/PortMaster"
+          elif [ -d "/opt/tools/PortMaster/" ]; then
+            controlfolder="/opt/tools/PortMaster"
+          elif [ -d "$XDG_DATA_HOME/PortMaster/" ]; then
+            controlfolder="$XDG_DATA_HOME/PortMaster"
+          else
+            controlfolder="/roms/ports/PortMaster"
+          fi
+          source "$controlfolder/control.txt"
+          [ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
+          get_controls
+          GAMEDIR="/$directory/ports/gltest"
+          cd "$GAMEDIR" || exit 1
+          > "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
+          echo "== GLTest $(date) =="
+          chmod +x ./gltest.aarch64
+          export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+          ./gltest.aarch64
+          echo "codigo de salida: $?"
+          pm_finish
+          EOS
+          chmod +x out/GLTest.sh out/gltest/gltest.aarch64
+          ldd out/gltest/gltest.aarch64
+
+      - name: Guardar resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: gltest
+          path: out
