@@ -1,0 +1,66 @@
+name: Compilar Payback aarch64
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descomprimir el código
+        run: |
+          mkdir build
+          unzip -q source.zip -d build
+
+      - name: Instalar dependencias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake \
+            libasound2-dev libudev-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libdrm-dev libgbm-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+
+      - name: Instalar Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Compilar
+        working-directory: build
+        run: |
+          . "$HOME/.cargo/env"
+          rustc --version
+          cargo build --release -p payback
+
+      - name: Información del binario
+        working-directory: build
+        run: |
+          file target/release/payback
+          ls -la target/release/payback
+          ldd target/release/payback || true
+          objdump -T target/release/payback | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 || true
+
+      - name: Reunir bibliotecas que falten en muOS
+        working-directory: build
+        run: |
+          mkdir -p out/libs.aarch64
+          cp target/release/payback out/payback.aarch64
+          ldd target/release/payback | awk '/=>/ {print $3}' | while read lib; do
+            [ -f "$lib" ] || continue
+            n=$(basename "$lib")
+            case "$n" in
+              libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|libgcc_s.so*|ld-linux*|libresolv.so*|libutil.so*) continue;;
+              libEGL*|libGLES*|libGL.so*|libGLX*|libgbm*|libdrm*|libglapi*|libOpenGL*) continue;;
+            esac
+            cp -L "$lib" out/libs.aarch64/
+          done
+          echo "Bibliotecas incluidas:"; ls -la out/libs.aarch64
+
+      - name: Guardar resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: payback-aarch64
+          path: build/out
